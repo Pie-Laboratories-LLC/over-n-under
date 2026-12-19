@@ -44,6 +44,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: kazaak/c-libraries
+          # (its default branch is develop, an older one: the engine is main)
+          ref: main
           ssh-key: ${{ secrets.C_LIBRARIES_DEPLOY_KEY }}
           persist-credentials: false
           path: c-libraries
@@ -62,6 +64,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Pie-Laboratories-LLC/over-n-under-private
+          ref: main
           ssh-key: ${{ secrets.GAME_DEPLOY_KEY }}
           persist-credentials: false
           path: over-n-under-private
@@ -131,6 +134,8 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: kazaak/c-libraries
+          # (its default branch is develop, an older one: the engine is main)
+          ref: main
           ssh-key: ${{ secrets.C_LIBRARIES_DEPLOY_KEY }}
           persist-credentials: false
           path: c-libraries

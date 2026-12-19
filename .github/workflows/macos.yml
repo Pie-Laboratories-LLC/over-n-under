@@ -1,0 +1,134 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Pie Laboratories LLC
+#
+# Over 'n' Under for macOS, built here, in public, from its private sources: c-libraries (the engine) and the game.
+#
+# What's public: this workflow, every step it runs, and its results -- the build is done by GitHub, not on a laptop.
+# What isn't: the sources. So:
+#   - it runs only on a version tag or by hand ("Run workflow"), never on a pull request -- a pull request from a fork
+#     would run the fork's changes to this file;
+#   - each private repo is read with its own read-only deploy key (C_LIBRARIES_DEPLOY_KEY, GAME_DEPLOY_KEY), never kept
+#     in the checkout;
+#   - the build and test output stays on the runner (ci/quiet.sh): compiler errors and test failures quote the sources;
+#   - only the third-party builds are cached -- public code; nothing built from the private sources is.
+name: macOS
+
+on:
+  workflow_dispatch:
+  push:
+    tags: [ "v*" ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  VULKAN_VERSION: 1.4.363.0
+
+jobs:
+  build:
+    name: Build and test
+    # c-libraries targets macOS 26 (MACOSX_DEPLOYMENT_TARGET in its Platform.mk)
+    runs-on: macos-26
+    timeout-minutes: 300
+    steps:
+      - name: This repository (the CI scripts)
+        uses: actions/checkout@v4
+
+      - name: c-libraries
+        uses: actions/checkout@v4
+        with:
+          repository: kazaak/c-libraries
+          ssh-key: ${{ secrets.C_LIBRARIES_DEPLOY_KEY }}
+          persist-credentials: false
+          path: c-libraries
+
+      - name: c-libraries' third-party sources (public submodules)
+        id: tiers
+        working-directory: c-libraries
+        run: |
+          # harfbuzz is listed by SSH; a deploy key reads only its own repository -- public, so by HTTPS
+          git config submodule.third-party/harfbuzz.url https://github.com/harfbuzz/harfbuzz.git
+          git submodule sync --quiet
+          git submodule update --init --jobs 8 --quiet
+          echo "hash=$(git ls-tree HEAD third-party/ | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: The game
+        uses: actions/checkout@v4
+        with:
+          repository: Pie-Laboratories-LLC/over-n-under-private
+          ssh-key: ${{ secrets.GAME_DEPLOY_KEY }}
+          persist-credentials: false
+          path: over-n-under-private
+
+      - name: Build tools
+        run: brew install --quiet cmake autoconf automake libtool pkg-config
+
+      - name: Vulkan SDK
+        uses: jakoch/install-vulkan-sdk-action@v1
+        with:
+          vulkan_version: ${{ env.VULKAN_VERSION }}
+          install_runtime: true
+          cache: true
+          stripdown: true
+
+      # public code only: c-libraries' third-party builds, by their pinned commits and the recipes that build them
+      - name: Third-party builds (cache)
+        uses: actions/cache@v4
+        with:
+          path: |
+            c-libraries/third-party/macos
+            c-libraries/third-party/host
+          key: third-party-macos-${{ steps.tiers.outputs.hash }}-${{ hashFiles('c-libraries/third-party/Makefile', 'c-libraries/Platform.mk') }}
+
+      - name: c-libraries
+        run: |
+          ci/quiet.sh "c-libraries: third-party" make -C c-libraries BUILD=release -j"$(sysctl -n hw.ncpu)" third-party
+          ci/quiet.sh "c-libraries" make -C c-libraries BUILD=release -j"$(sysctl -n hw.ncpu)" \
+            core script threading networking data-structures maths platform xml draw2d vendor threed glfw vulkan gui \
+            magie terrain grammar prolog shaders
+
+      - name: The game
+        run: |
+          ci/quiet.sh "game: configure" cmake -S over-n-under-private -B over-n-under-private/build/macos-release \
+            -DCMAKE_BUILD_TYPE=Release -DC_LIBRARIES_DIR="$GITHUB_WORKSPACE/c-libraries" -DONU_CLIBS_STRICT=ON
+          ci/quiet.sh "game: build" cmake --build over-n-under-private/build/macos-release -j"$(sysctl -n hw.ncpu)"
+
+      # the tests, but the one that needs the game's assets (not in git; from S3, later): [escaliers]
+      - name: Tests
+        env:
+          SHOW: "^(All tests passed|test cases:|assertions:)"
+        run: ci/quiet.sh "tests" over-n-under-private/build/macos-release/over-n-under-tests "~[escaliers]"
+
+  third-party:
+    name: Third-party code and known vulnerabilities
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: This repository (the CI scripts)
+        uses: actions/checkout@v4
+
+      # only the submodules' pinned commits are read (git ls-tree) -- none of c-libraries' own code
+      - name: c-libraries
+        uses: actions/checkout@v4
+        with:
+          repository: kazaak/c-libraries
+          ssh-key: ${{ secrets.C_LIBRARIES_DEPLOY_KEY }}
+          persist-credentials: false
+          path: c-libraries
+
+      - name: SBOM, and OSV
+        run: |
+          python3 ci/sbom.py c-libraries third-party.cdx.json known-vulnerabilities.md
+          cat known-vulnerabilities.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Keep them
+        uses: actions/upload-artifact@v4
+        with:
+          name: third-party
+          path: |
+            third-party.cdx.json
+            known-vulnerabilities.md

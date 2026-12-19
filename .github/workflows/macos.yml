@@ -76,9 +76,10 @@ jobs:
         uses: jakoch/install-vulkan-sdk-action@v1
         with:
           vulkan_version: ${{ env.VULKAN_VERSION }}
+          # glm (c-libraries' maths): an optional component of the SDK
+          optional_components: com.lunarg.vulkan.glm
           install_runtime: true
           cache: true
-          stripdown: true
 
       # public code only: c-libraries' third-party builds, by their pinned commits and the recipes that build them
       - name: Third-party builds (cache)

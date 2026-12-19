@@ -54,9 +54,9 @@ jobs:
         id: tiers
         working-directory: c-libraries
         run: |
-          # harfbuzz is listed by SSH; a deploy key reads only its own repository -- public, so by HTTPS
-          git config submodule.third-party/harfbuzz.url https://github.com/harfbuzz/harfbuzz.git
-          git submodule sync --quiet
+          # harfbuzz is listed by SSH; a deploy key reads only its own repository -- public, so by HTTPS (rewritten for
+          # git itself: a submodule's URL set in its config, git submodule sync puts .gitmodules' back)
+          git config --global url."https://github.com/harfbuzz/".insteadOf "git@github.com:harfbuzz/"
           git submodule update --init --jobs 8 --quiet
           echo "hash=$(git ls-tree HEAD third-party/ | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
 

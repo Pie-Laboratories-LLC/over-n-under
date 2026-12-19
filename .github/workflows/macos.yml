@@ -94,11 +94,13 @@ jobs:
       - name: c-libraries' third-party libraries
         run: make -C c-libraries BUILD=release -j"$(sysctl -n hw.ncpu)" third-party
 
+      # its libraries, its shaders, and GLFW's beside them (the game links it from there) -- not its tools
       - name: c-libraries
         run: |
           ci/quiet.sh "c-libraries" make -C c-libraries BUILD=release -j"$(sysctl -n hw.ncpu)" \
             core script threading networking data-structures maths platform xml draw2d vendor threed glfw vulkan gui \
-            magie terrain grammar prolog shaders
+            magie terrain grammar prolog shaders \
+            "$GITHUB_WORKSPACE/c-libraries/build/macos-release/lib/libglfw.3.dylib"
 
       - name: The game
         run: |

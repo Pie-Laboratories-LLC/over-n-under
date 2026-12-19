@@ -9,7 +9,9 @@
 #     would run the fork's changes to this file;
 #   - each private repo is read with its own read-only deploy key (C_LIBRARIES_DEPLOY_KEY, GAME_DEPLOY_KEY), never kept
 #     in the checkout;
-#   - the build and test output stays on the runner (ci/quiet.sh): compiler errors and test failures quote the sources;
+#   - the build and test output of the private sources stays off the public log (ci/quiet.sh): compiler errors and test
+#     failures quote the sources -- on a failure, it's attached encrypted to the maintainer's key (ci/logs.age.pub);
+#     the third-party builds, public code, show their output;
 #   - only the third-party builds are cached -- public code; nothing built from the private sources is.
 name: macOS
 
@@ -65,7 +67,7 @@ jobs:
           path: over-n-under-private
 
       - name: Build tools
-        run: brew install --quiet cmake autoconf automake libtool pkg-config
+        run: brew install --quiet cmake autoconf automake libtool pkg-config age
 
       - name: Vulkan SDK
         uses: jakoch/install-vulkan-sdk-action@v1
@@ -84,9 +86,12 @@ jobs:
             c-libraries/third-party/host
           key: third-party-macos-${{ steps.tiers.outputs.hash }}-${{ hashFiles('c-libraries/third-party/Makefile', 'c-libraries/Platform.mk') }}
 
+      # public code: its output shows
+      - name: c-libraries' third-party libraries
+        run: make -C c-libraries BUILD=release -j"$(sysctl -n hw.ncpu)" third-party
+
       - name: c-libraries
         run: |
-          ci/quiet.sh "c-libraries: third-party" make -C c-libraries BUILD=release -j"$(sysctl -n hw.ncpu)" third-party
           ci/quiet.sh "c-libraries" make -C c-libraries BUILD=release -j"$(sysctl -n hw.ncpu)" \
             core script threading networking data-structures maths platform xml draw2d vendor threed glfw vulkan gui \
             magie terrain grammar prolog shaders
@@ -102,6 +107,16 @@ jobs:
         env:
           SHOW: "^(All tests passed|test cases:|assertions:)"
         run: ci/quiet.sh "tests" over-n-under-private/build/macos-release/over-n-under-tests "~[escaliers]"
+
+      # a failed private step's log, encrypted to the maintainer's key -- readable by no one else
+      - name: Failed logs (encrypted)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-encrypted
+          path: ${{ runner.temp }}/logs/*.age
+          if-no-files-found: ignore
+          retention-days: 7
 
   third-party:
     name: Third-party code and known vulnerabilities

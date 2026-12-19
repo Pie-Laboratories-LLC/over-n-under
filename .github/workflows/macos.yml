@@ -112,9 +112,11 @@ jobs:
       - name: Tests
         env:
           SHOW: "^(All tests passed|test cases:|assertions:)"
+          # an assets folder, empty: the game asks for one -- the tests but [escaliers] need nothing in it
+          ONU_ASSETS: ${{ runner.temp }}/assets
         # (without the Vulkan action's DYLD_LIBRARY_PATH: its folder has the loader's libvulkan.dylib, which dyld then takes
         # for c-libraries' own libvulkan.dylib -- "Symbol not found: Vulkan::CommandPool::Instance")
-        run: ci/quiet.sh "tests" env -u DYLD_LIBRARY_PATH over-n-under-private/build/macos-release/over-n-under-tests "~[escaliers]"
+        run: mkdir -p "$ONU_ASSETS" && ci/quiet.sh "tests" env -u DYLD_LIBRARY_PATH over-n-under-private/build/macos-release/over-n-under-tests "~[escaliers]"
 
       # a failed private step's log, encrypted to the maintainer's key -- readable by no one else
       - name: Failed logs (encrypted)

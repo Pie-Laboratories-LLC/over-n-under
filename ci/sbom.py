@@ -27,6 +27,12 @@ NOT_SHIPPED = {
     "curl": "built, but linked into nothing the game ships",
 }
 
+# what we know about a library's open vulnerabilities, shown beside them in the report
+NOTES = {
+    "cgltf": "no fixed release yet (the CVEs read \"through 1.15\", its latest); it parses only the game's own bundled models, "
+             "never a file from a player or the internet",
+}
+
 OSV_BATCH = "https://api.osv.dev/v1/querybatch"
 OSV_VULN = "https://api.osv.dev/v1/vulns/"
 
@@ -146,7 +152,8 @@ def main():
         groups = merged([v["id"] for v in r.get("vulns", [])])
         total += len(groups)
         checked += 1
-        lines.append(f"| {c['name']} | {c['version']} | {cell(groups)} |")
+        note = f" -- {NOTES[c['name']]}" if groups and c["name"] in NOTES else ""
+        lines.append(f"| {c['name']} | {c['version']} | {cell(groups)}{note} |")
     for c in components:
         if c not in by_commit:
             lines.append(f"| {c['name']} | {c['version']} | not checkable by commit (a release tarball) |")

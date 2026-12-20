@@ -1,0 +1,179 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Pie Laboratories LLC
+#
+# A release of Over 'n' Under: "Run workflow", with its version -- v1.0.0, v1.0.0-beta1.
+#
+# The version is a tag of the game's private repository: the game is built at that tag, and c-libraries at the commit
+# the tag pins (its c-libraries.json), so a version always builds the same game. Every test runs, as in the macOS
+# workflow (it is that workflow), then the release is published here, under the same name:
+#
+#   - over-n-under-<version>-macos.zip, the .app, and its SHA-256;
+#   - its build attestation -- signed by GitHub, it says this file was built by this workflow, at this repository's
+#     commit (gh attestation verify, below) -- and an attestation tying the SBOM to it;
+#   - the SBOM (CycloneDX) and the known vulnerabilities of what the game ships.
+#
+# A version with a suffix (-beta1, -rc2) is a pre-release; without, the latest release. Nothing is published until
+# every step has passed: a failed run leaves no tag and no release -- fix, and run it again with the same version.
+# "Draft" publishes it as a draft, seen only by the repository's maintainers, to be published (or deleted) from the
+# Releases page: a rehearsal.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version: a tag of the game's repository (v1.0.0, v1.0.0-beta1)"
+        required: true
+      draft:
+        description: "A draft: published only when you publish it from the Releases page"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  check:
+    name: The version
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Well-formed, and not released yet
+        env:
+          VERSION: ${{ inputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          if ! [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z]+(\.[0-9A-Za-z]+)*)?$ ]]; then
+            echo "::error::'$VERSION' isn't a version: v1.0.0, v1.0.0-beta1"
+            exit 1
+          fi
+          if gh release view "$VERSION" > /dev/null 2>&1; then
+            echo "::error::$VERSION is already released (or drafted): delete the draft, or choose another version"
+            exit 1
+          fi
+          echo "$VERSION: not released yet"
+
+  macos:
+    name: macOS
+    needs: check
+    uses: ./.github/workflows/macos.yml
+    with:
+      game: ${{ inputs.version }}
+      version: ${{ inputs.version }}
+    secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
+
+  third-party:
+    name: Third-party code
+    needs: check
+    uses: ./.github/workflows/vulnerabilities.yml
+    with:
+      game: ${{ inputs.version }}
+    secrets: inherit
+
+  publish:
+    name: Publish
+    needs: [ macos, third-party ]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      # the release, and its tag
+      contents: write
+      # the attestations: signed with GitHub's OIDC token, kept by GitHub
+      id-token: write
+      attestations: write
+    env:
+      VERSION: ${{ inputs.version }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: The .app
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.macos.outputs.artifact }}
+          path: release
+
+      - name: The SBOM and the known vulnerabilities
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: third-party
+          path: release
+
+      - name: Checked
+        working-directory: release
+        run: |
+          zip="over-n-under-$VERSION-macos.zip"
+          shasum -a 256 -c "$zip.sha256"
+          mv third-party.cdx.json "over-n-under-$VERSION-sbom.cdx.json"
+          mv known-vulnerabilities.md "over-n-under-$VERSION-known-vulnerabilities.md"
+          ls -l
+
+      - name: Build attestation
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/over-n-under-${{ inputs.version }}-macos.zip
+
+      - name: SBOM attestation
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: release/over-n-under-${{ inputs.version }}-macos.zip
+          sbom-path: release/over-n-under-${{ inputs.version }}-sbom.cdx.json
+
+      - name: Release notes
+        env:
+          GAME: ${{ needs.macos.outputs.game_commit }}
+          C_LIBRARIES: ${{ needs.macos.outputs.c_libraries_commit }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          zip="over-n-under-$VERSION-macos.zip"
+          {
+            echo "## Install (macOS 26 or later, Apple silicon)"
+            echo
+            echo "1. Download \`$zip\` and open it: it unzips to **Over 'n' Under.app**. Move it to Applications."
+            echo "2. The first time, macOS won't open it (it isn't notarised by Apple yet): open **System Settings →"
+            echo "   Privacy & Security**, scroll down to *\"Over 'n' Under\" was blocked*, and choose **Open Anyway**."
+            echo
+            echo "## Check what you downloaded"
+            echo
+            echo "Its SHA-256 is in \`$zip.sha256\`: \`shasum -a 256 -c $zip.sha256\`. To check it was built by this"
+            echo "repository's release workflow, not on someone's machine, with GitHub's CLI:"
+            echo
+            echo '```'
+            echo "gh attestation verify $zip -R $GH_REPO"
+            echo '```'
+            echo
+            echo "## Built from"
+            echo
+            echo "| | Commit |"
+            echo "|---|---|"
+            echo "| This repository (the build) | \`$GITHUB_SHA\` |"
+            echo "| The game (private), \`$VERSION\` | \`$GAME\` |"
+            echo "| c-libraries (private), the engine | \`$C_LIBRARIES\` |"
+            echo
+            echo "Built and tested by [this run]($RUN_URL)."
+            echo
+            sed -n '1,/^## Details/p' "release/over-n-under-$VERSION-known-vulnerabilities.md" | sed '$d' \
+              | sed 's/^# /## /'
+          } > notes.md
+          cat notes.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish
+        env:
+          DRAFT: ${{ inputs.draft }}
+        run: |
+          flags=()
+          # a suffix (-beta1, -rc2): a pre-release; without, the latest
+          if [[ "$VERSION" == *-* ]]; then flags+=(--prerelease --latest=false); else flags+=(--latest); fi
+          [ "$DRAFT" = true ] && flags+=(--draft)
+          gh release create "$VERSION" --target "$GITHUB_SHA" --title "Over 'n' Under $VERSION" \
+            --notes-file notes.md "${flags[@]}" \
+            "release/over-n-under-$VERSION-macos.zip" "release/over-n-under-$VERSION-macos.zip.sha256" \
+            "release/over-n-under-$VERSION-sbom.cdx.json" "release/over-n-under-$VERSION-known-vulnerabilities.md"
+          gh release view "$VERSION" --json url --jq .url | tee -a "$GITHUB_STEP_SUMMARY"

@@ -3,24 +3,30 @@
 #
 # The game's third-party code (an SBOM, from c-libraries' pinned submodules) and its known vulnerabilities (OSV, by
 # pinned commit). Weekly -- vulnerabilities are published after a release, against code that hasn't changed -- and
-# with each release tag, by hand, or from another workflow (workflow_call). c-libraries at the commit the game pins
-# (its c-libraries.json): the report describes what's built. Only the submodules' commits are read,
+# by hand, or from another workflow (release.yml). c-libraries at the commit the game pins (its c-libraries.json, at
+# `game`: its main, or a release's tag): the report describes what's built. Only the submodules' commits are read,
 # never c-libraries' own code; the report is on the run's summary page and kept as an artifact.
 name: Known vulnerabilities
 
 on:
   schedule:
     - cron: "41 6 * * 1"
-  push:
-    tags: [ "v*" ]
   workflow_dispatch:
     inputs:
+      game:
+        description: "The game whose pin is read: a commit, branch or tag"
+        required: false
+        default: main
       c_libraries:
         description: "c-libraries: a commit or branch, instead of the game's pin (c-libraries.json) -- e.g. main"
         required: false
         default: ""
   workflow_call:
     inputs:
+      game:
+        type: string
+        required: false
+        default: main
       c_libraries:
         type: string
         required: false
@@ -45,7 +51,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Pie-Laboratories-LLC/over-n-under-private
-          ref: main
+          ref: ${{ inputs.game || 'main' }}
           ssh-key: ${{ secrets.GAME_DEPLOY_KEY }}
           persist-credentials: false
           path: over-n-under-private

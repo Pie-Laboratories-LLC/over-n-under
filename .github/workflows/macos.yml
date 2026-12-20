@@ -5,8 +5,8 @@
 #
 # What's public: this workflow, every step it runs, and its results -- the build is done by GitHub, not on a laptop.
 # What isn't: the sources. So:
-#   - it runs only on a version tag or by hand ("Run workflow"), never on a pull request -- a pull request from a fork
-#     would run the fork's changes to this file;
+#   - it runs only by hand ("Run workflow") or from the release workflow (release.yml), never on a pull request -- a
+#     pull request from a fork would run the fork's changes to this file;
 #   - each private repo is read with its own read-only deploy key (C_LIBRARIES_DEPLOY_KEY, GAME_DEPLOY_KEY), never kept
 #     in the checkout;
 #   - the build and test output of the private sources stays off the public log (ci/quiet.sh): compiler errors and test
@@ -15,17 +15,45 @@
 #   - only the third-party builds are cached -- public code; nothing built from the private sources is;
 #   - the game's assets (models, fonts: not in git) come from a private S3 bucket, read through GitHub's OIDC with a
 #     role that trusts only this repository's main and v* tags and may only read it (ci/aws, a CDK app) -- no AWS key here.
+#
+# The game is built at `game` (default: its main), c-libraries at the commit the game pins (its c-libraries.json) unless
+# `c_libraries` names another. `version` names the package (release.yml: v1.0.0-beta1); otherwise, the game's commit.
 name: macOS
 
 on:
   workflow_dispatch:
     inputs:
+      game:
+        description: "The game: a commit, branch or tag"
+        required: false
+        default: main
       c_libraries:
         description: "c-libraries: a commit or branch, instead of the game's pin (c-libraries.json) -- e.g. main"
         required: false
         default: ""
-  push:
-    tags: [ "v*" ]
+  workflow_call:
+    inputs:
+      game:
+        type: string
+        required: false
+        default: main
+      c_libraries:
+        type: string
+        required: false
+        default: ""
+      # a release's version: the package is named for it, and the assets are required
+      version:
+        type: string
+        required: false
+        default: ""
+    outputs:
+      artifact:
+        description: "The .app's artifact: its zip and SHA-256"
+        value: ${{ jobs.build.outputs.artifact }}
+      game_commit:
+        value: ${{ jobs.build.outputs.game_commit }}
+      c_libraries_commit:
+        value: ${{ jobs.build.outputs.c_libraries_commit }}
 
 # every action is pinned to a commit (its release beside it): a tag can be moved, a commit can't. Dependabot keeps them
 # current (.github/dependabot.yml)
@@ -54,7 +82,18 @@ jobs:
     env:
       # the assets' role (ci/aws's AssetsRoleArn output); until it's set, the tests run without assets
       AWS_ASSETS_ROLE: ${{ secrets.AWS_ASSETS_ROLE }}
+      VERSION: ${{ inputs.version }}
+    outputs:
+      artifact: ${{ steps.paquet.outputs.artifact }}
+      game_commit: ${{ steps.commits.outputs.game }}
+      c_libraries_commit: ${{ steps.commits.outputs.c_libraries }}
     steps:
+      - name: A release needs the assets
+        if: inputs.version != '' && env.AWS_ASSETS_ROLE == ''
+        run: |
+          echo "::error::a release ($VERSION) is packaged with the game's assets: AWS_ASSETS_ROLE isn't set"
+          exit 1
+
       - name: This repository (the CI scripts)
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -64,7 +103,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Pie-Laboratories-LLC/over-n-under-private
-          ref: main
+          ref: ${{ inputs.game || 'main' }}
           ssh-key: ${{ secrets.GAME_DEPLOY_KEY }}
           persist-credentials: false
           path: over-n-under-private
@@ -87,6 +126,12 @@ jobs:
           ssh-key: ${{ secrets.C_LIBRARIES_DEPLOY_KEY }}
           persist-credentials: false
           path: c-libraries
+
+      - name: Commits built
+        id: commits
+        run: |
+          echo "game=$(git -C over-n-under-private rev-parse HEAD)" | tee -a "$GITHUB_OUTPUT"
+          echo "c_libraries=$(git -C c-libraries rev-parse HEAD)" | tee -a "$GITHUB_OUTPUT"
 
       - name: c-libraries' third-party sources (public submodules)
         id: tiers
@@ -214,23 +259,26 @@ jobs:
         id: paquet
         if: env.AWS_ASSETS_ROLE != ''
         run: |
-          version=$(git -C over-n-under-private rev-parse --short=10 HEAD)
+          version=${VERSION:-$(git -C over-n-under-private rev-parse --short=10 HEAD)}
           ci/quiet.sh "package" over-n-under-private/outils/empaqueter-macos.sh --build build/macos-release \
             --assets "$RUNNER_TEMP/assets" --sortie "$RUNNER_TEMP/paquet" --version "$version"
           cd "$RUNNER_TEMP/paquet"
-          ditto -c -k --sequesterRsrc --keepParent "Over 'n' Under.app" "over-n-under-macos-$version.zip"
-          tar -czf - dSYMs | age -R "$GITHUB_WORKSPACE/ci/logs.age.pub" > "dsyms-macos-$version.tar.gz.age"
-          shasum -a 256 "over-n-under-macos-$version.zip" | tee "over-n-under-macos-$version.zip.sha256"
+          zip="over-n-under-$version-macos.zip"
+          ditto -c -k --sequesterRsrc --keepParent "Over 'n' Under.app" "$zip"
+          tar -czf - dSYMs | age -R "$GITHUB_WORKSPACE/ci/logs.age.pub" > "dsyms-$version-macos.tar.gz.age"
+          shasum -a 256 "$zip" | tee "$zip.sha256"
           echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "artifact=over-n-under-$version-macos" >> "$GITHUB_OUTPUT"
 
       - name: The .app
         if: steps.paquet.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: over-n-under-macos-${{ steps.paquet.outputs.version }}
+          name: ${{ steps.paquet.outputs.artifact }}
           path: |
-            ${{ runner.temp }}/paquet/over-n-under-macos-*.zip
-            ${{ runner.temp }}/paquet/over-n-under-macos-*.zip.sha256
+            ${{ runner.temp }}/paquet/over-n-under-*-macos.zip
+            ${{ runner.temp }}/paquet/over-n-under-*-macos.zip.sha256
+          if-no-files-found: error
           retention-days: 14
 
       - name: Debug symbols (encrypted)
@@ -238,7 +286,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dsyms-encrypted-${{ steps.paquet.outputs.version }}
-          path: ${{ runner.temp }}/paquet/dsyms-macos-*.tar.gz.age
+          path: ${{ runner.temp }}/paquet/dsyms-*-macos.tar.gz.age
           retention-days: 90
 
       # a failed private step's log, encrypted to the maintainer's key -- readable by no one else

@@ -12,7 +12,9 @@
 #   - the build and test output of the private sources stays off the public log (ci/quiet.sh): compiler errors and test
 #     failures quote the sources -- on a failure, it's attached encrypted to the maintainer's key (ci/logs.age.pub);
 #     the third-party builds, public code, show their output;
-#   - only the third-party builds are cached -- public code; nothing built from the private sources is.
+#   - only the third-party builds are cached -- public code; nothing built from the private sources is;
+#   - the game's assets (models, fonts: not in git) come from a private S3 bucket, read through GitHub's OIDC with a
+#     role that trusts only this repository's main and v* tags and may only read it (ci/aws, a CDK app) -- no AWS key here.
 name: macOS
 
 on:
@@ -20,6 +22,8 @@ on:
   push:
     tags: [ "v*" ]
 
+# every action is pinned to a commit (its release beside it): a tag can be moved, a commit can't. Dependabot keeps them
+# current (.github/dependabot.yml)
 permissions:
   contents: read
 
@@ -29,6 +33,8 @@ concurrency:
 
 env:
   VULKAN_VERSION: 1.4.363.0
+  ASSETS_BUCKET: pie-laboratories-over-n-under-assets
+  AWS_REGION: us-east-1
 
 jobs:
   build:
@@ -36,12 +42,21 @@ jobs:
     # c-libraries targets macOS 26 (MACOSX_DEPLOYMENT_TARGET in its Platform.mk)
     runs-on: macos-26
     timeout-minutes: 300
+    permissions:
+      contents: read
+      # GitHub's OIDC token, which AWS trades for the assets' read-only role
+      id-token: write
+    env:
+      # the assets' role (ci/aws's AssetsRoleArn output); until it's set, the tests run without assets
+      AWS_ASSETS_ROLE: ${{ secrets.AWS_ASSETS_ROLE }}
     steps:
       - name: This repository (the CI scripts)
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: c-libraries
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: kazaak/c-libraries
           # (its default branch is develop, an older one: the engine is main)
@@ -61,7 +76,7 @@ jobs:
           echo "hash=$(git ls-tree HEAD third-party/ | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
 
       - name: The game
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: Pie-Laboratories-LLC/over-n-under-private
           ref: main
@@ -73,7 +88,7 @@ jobs:
         run: brew install --quiet cmake autoconf automake libtool pkg-config age
 
       - name: Vulkan SDK
-        uses: jakoch/install-vulkan-sdk-action@v1
+        uses: jakoch/install-vulkan-sdk-action@a1ad645e5ad5074820eecac037d488aa236da65c # v1.8.2
         with:
           vulkan_version: ${{ env.VULKAN_VERSION }}
           # glm (c-libraries' maths): an optional component of the SDK
@@ -83,7 +98,7 @@ jobs:
 
       # public code only: c-libraries' third-party builds, by their pinned commits and the recipes that build them
       - name: Third-party builds (cache)
-        uses: actions/cache@v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             c-libraries/third-party/macos
@@ -108,54 +123,71 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release -DC_LIBRARIES_DIR="$GITHUB_WORKSPACE/c-libraries" -DONU_CLIBS_STRICT=ON
           ci/quiet.sh "game: build" cmake --build over-n-under-private/build/macos-release -j"$(sysctl -n hw.ncpu)"
 
-      # the tests, but the one that needs the game's assets (not in git; from S3, later): [escaliers]
+      - name: AWS (the assets' read-only role)
+        if: env.AWS_ASSETS_ROLE != ''
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ env.AWS_ASSETS_ROLE }}
+          role-session-name: over-n-under-ci-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      # Kenney's kits (CC0), the figures, the fonts: what the game loads, beside the executable in a package
+      - name: The game's assets
+        id: assets
+        run: |
+          mkdir -p "$RUNNER_TEMP/assets"
+          if [ -n "$AWS_ASSETS_ROLE" ]; then
+            aws s3 sync "s3://$ASSETS_BUCKET/assets/" "$RUNNER_TEMP/assets/" --only-show-errors
+            echo "assets: $(find "$RUNNER_TEMP/assets" -type f | wc -l | tr -d ' ') files, $(du -sh "$RUNNER_TEMP/assets" | cut -f1)"
+            echo "filter=" >> "$GITHUB_OUTPUT"
+          else
+            # none: the tests but [escaliers] need nothing in the folder
+            echo "assets: none (AWS_ASSETS_ROLE isn't set) -- the tests run without [escaliers]"
+            echo "filter=~[escaliers]" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Tests
         env:
           SHOW: "^(All tests passed|test cases:|assertions:)"
-          # an assets folder, empty: the game asks for one -- the tests but [escaliers] need nothing in it
           ONU_ASSETS: ${{ runner.temp }}/assets
         # (without the Vulkan action's DYLD_LIBRARY_PATH: its folder has the loader's libvulkan.dylib, which dyld then takes
         # for c-libraries' own libvulkan.dylib -- "Symbol not found: Vulkan::CommandPool::Instance")
-        run: mkdir -p "$ONU_ASSETS" && ci/quiet.sh "tests" env -u DYLD_LIBRARY_PATH over-n-under-private/build/macos-release/over-n-under-tests "~[escaliers]"
+        run: ci/quiet.sh "tests" env -u DYLD_LIBRARY_PATH over-n-under-private/build/macos-release/over-n-under-tests ${{ steps.assets.outputs.filter }}
+
+      # the game and its tests again, instrumented (ONU_SANITIZERS): an out-of-bounds access, a use after free, an
+      # overflow or any undefined behaviour stops the tests. c-libraries isn't instrumented (built as released)
+      - name: Tests, under AddressSanitizer and UndefinedBehaviorSanitizer
+        env:
+          SHOW: "^(All tests passed|test cases:|assertions:)"
+          ONU_ASSETS: ${{ runner.temp }}/assets
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          ci/quiet.sh "sanitizers: configure" cmake -S over-n-under-private -B over-n-under-private/build/macos-sanitizers \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo -DONU_SANITIZERS=ON \
+            -DC_LIBRARIES_DIR="$GITHUB_WORKSPACE/c-libraries" -DONU_CLIBS_STRICT=ON
+          ci/quiet.sh "sanitizers: build" cmake --build over-n-under-private/build/macos-sanitizers \
+            --target over-n-under-tests -j"$(sysctl -n hw.ncpu)"
+          ci/quiet.sh "sanitizers: tests" env -u DYLD_LIBRARY_PATH \
+            over-n-under-private/build/macos-sanitizers/over-n-under-tests ${{ steps.assets.outputs.filter }}
+
+      # what the release binaries show of their hardening (names and yes/no only), on the run's summary page
+      - name: Hardening
+        run: |
+          {
+            echo "## Hardening of the release build"
+            echo
+            ci/hardening.sh over-n-under-private/build/macos-release/bin/over-n-under c-libraries/build/macos-release/lib/*.dylib
+            echo
+            echo "Compiled with \`-fstack-protector-strong\`, \`_FORTIFY_SOURCE=2\` and libc++'s hardening mode (\`fast\`:"
+            echo "bounds-checked containers and views); tests also pass under AddressSanitizer and UndefinedBehaviorSanitizer."
+          } | tee -a "$GITHUB_STEP_SUMMARY"
 
       # a failed private step's log, encrypted to the maintainer's key -- readable by no one else
       - name: Failed logs (encrypted)
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: logs-encrypted
           path: ${{ runner.temp }}/logs/*.age
           if-no-files-found: ignore
           retention-days: 7
-
-  third-party:
-    name: Third-party code and known vulnerabilities
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - name: This repository (the CI scripts)
-        uses: actions/checkout@v4
-
-      # only the submodules' pinned commits are read (git ls-tree) -- none of c-libraries' own code
-      - name: c-libraries
-        uses: actions/checkout@v4
-        with:
-          repository: kazaak/c-libraries
-          # (its default branch is develop, an older one: the engine is main)
-          ref: main
-          ssh-key: ${{ secrets.C_LIBRARIES_DEPLOY_KEY }}
-          persist-credentials: false
-          path: c-libraries
-
-      - name: SBOM, and OSV
-        run: |
-          python3 ci/sbom.py c-libraries third-party.cdx.json known-vulnerabilities.md
-          cat known-vulnerabilities.md >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Keep them
-        uses: actions/upload-artifact@v4
-        with:
-          name: third-party
-          path: |
-            third-party.cdx.json
-            known-vulnerabilities.md

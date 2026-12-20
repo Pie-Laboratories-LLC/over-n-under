@@ -1,0 +1,8 @@
+{
+  "_copyright": "SPDX-License-Identifier: Apache-2.0 -- Copyright 2026 Pie Laboratories LLC",
+  "app": "node bin/app.js",
+  "context": {
+    "@aws-cdk/core:newStyleStackSynthesis": true,
+    "@aws-cdk/aws-s3:serverAccessLogsUseBucketPolicy": true
+  }
+}

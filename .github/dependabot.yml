@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Pie Laboratories LLC
+#
+# Keeps the workflows' pinned actions (by commit) and the AWS CDK app's packages current: a pull request a week, at
+# most, for each. The builds don't run on pull requests; a merge to main runs Scorecard.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    groups:
+      actions:
+        patterns: [ "*" ]
+  - package-ecosystem: npm
+    directory: /ci/aws
+    schedule:
+      interval: weekly
+    groups:
+      cdk:
+        patterns: [ "*" ]

@@ -198,7 +198,8 @@ jobs:
             --assets "$RUNNER_TEMP/assets" --sortie "$RUNNER_TEMP/essais" --version "$version" --essais
           cd "$RUNNER_TEMP/paquet"
           zip="over-n-under-$version-windows.zip"
-          zip -qr "$zip" "Over 'n' Under"
+          # (ci/zip.py: names flagged UTF-8 -- or Windows' Extract All mangles château.json)
+          python3 "$GITHUB_WORKSPACE/ci/zip.py" "Over 'n' Under" "$zip"
           tar -czf - symboles | age -R "$GITHUB_WORKSPACE/ci/logs.age.pub" > "symbols-$version-windows.tar.gz.age"
           shasum -a 256 "$zip" | tee "$zip.sha256"
           {
@@ -266,7 +267,8 @@ jobs:
         run: |
           curl -fsSL -o "$RUNNER_TEMP/age.zip" https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-windows-amd64.zip
           echo "127128b0b996b289f83515cf623665c720260cbfbb3546fbf5954e5f50b7b45f  $RUNNER_TEMP/age.zip" | sha256sum -c -
-          unzip -q "$RUNNER_TEMP/age.zip" -d "$RUNNER_TEMP"
+          # (Git Bash has no unzip on the runner; 7-Zip comes with it)
+          7z x -y -bso0 -o"$RUNNER_TEMP" "$RUNNER_TEMP/age.zip"
           echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"
 
       # from the package's folder: "donnees" is there, as the tests were built to find it; the assets too

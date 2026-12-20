@@ -17,8 +17,10 @@ const app = new App();
 new CiStack(app, 'OverNUnderCiStack', {
   env,
   description: "Over 'n' Under's public CI: the game's assets, and the role its workflows read them with",
-  // the only repository whose workflows may read the assets, and the refs they run on
-  repository: 'Pie-Laboratories-LLC/over-n-under',
+  // the only repository whose workflows may read the assets, and the refs they run on. Its OIDC tokens use GitHub's
+  // immutable subject: owner and repository by name and numeric ID -- a repository deleted and made again under the
+  // same name has a new ID, and isn't trusted (gh api repos/<owner>/<repo>/actions/oidc/customization/sub)
+  repository: 'Pie-Laboratories-LLC@315987538/over-n-under@1503605137',
   refs: ['refs/heads/main', 'refs/tags/v*'],
 });
 

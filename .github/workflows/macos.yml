@@ -111,8 +111,10 @@ jobs:
           cache: true
 
       # public code only: c-libraries' third-party builds, by their pinned commits and the recipes that build them
+      # restored here, saved as soon as they're built (not at the job's end: a later failure would lose them)
       - name: Third-party builds (cache)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache-tiers
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             c-libraries/third-party/macos
@@ -122,6 +124,15 @@ jobs:
       # public code: its output shows
       - name: c-libraries' third-party libraries
         run: make -C c-libraries BUILD=release -j"$(sysctl -n hw.ncpu)" third-party
+
+      - name: Third-party builds (cache, saved)
+        if: steps.cache-tiers.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            c-libraries/third-party/macos
+            c-libraries/third-party/host
+          key: ${{ steps.cache-tiers.outputs.cache-primary-key }}
 
       # its libraries, its shaders, and GLFW's beside them (the game links it from there) -- not its tools
       - name: c-libraries
@@ -195,6 +206,40 @@ jobs:
             echo "Compiled with \`-fstack-protector-strong\`, \`_FORTIFY_SOURCE=2\` and libc++'s hardening mode (\`fast\`:"
             echo "bounds-checked containers and views); tests also pass under AddressSanitizer and UndefinedBehaviorSanitizer."
           } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # the game as a player gets it: Over 'n' Under.app (the game's outils/empaqueter-macos.sh -- its libraries, data,
+      # assets, shaders and Vulkan driver inside, signed ad hoc), zipped. Its debug symbols name the private code's
+      # functions and files: encrypted, like the logs. Not without the assets
+      - name: Package (.app)
+        id: paquet
+        if: env.AWS_ASSETS_ROLE != ''
+        run: |
+          version=$(git -C over-n-under-private rev-parse --short=10 HEAD)
+          ci/quiet.sh "package" over-n-under-private/outils/empaqueter-macos.sh --build build/macos-release \
+            --assets "$RUNNER_TEMP/assets" --sortie "$RUNNER_TEMP/paquet" --version "$version"
+          cd "$RUNNER_TEMP/paquet"
+          ditto -c -k --sequesterRsrc --keepParent "Over 'n' Under.app" "over-n-under-macos-$version.zip"
+          tar -czf - dSYMs | age -R "$GITHUB_WORKSPACE/ci/logs.age.pub" > "dsyms-macos-$version.tar.gz.age"
+          shasum -a 256 "over-n-under-macos-$version.zip" | tee "over-n-under-macos-$version.zip.sha256"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: The .app
+        if: steps.paquet.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: over-n-under-macos-${{ steps.paquet.outputs.version }}
+          path: |
+            ${{ runner.temp }}/paquet/over-n-under-macos-*.zip
+            ${{ runner.temp }}/paquet/over-n-under-macos-*.zip.sha256
+          retention-days: 14
+
+      - name: Debug symbols (encrypted)
+        if: steps.paquet.outcome == 'success'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dsyms-encrypted-${{ steps.paquet.outputs.version }}
+          path: ${{ runner.temp }}/paquet/dsyms-macos-*.tar.gz.age
+          retention-days: 90
 
       # a failed private step's log, encrypted to the maintainer's key -- readable by no one else
       - name: Failed logs (encrypted)

@@ -10,7 +10,7 @@ const OIDC = 'token.actions.githubusercontent.com';
 // them, through GitHub's OIDC: a run trades its short-lived GitHub token for the role's credentials, so no AWS key is
 // stored on GitHub.
 //
-// The role trusts only `repository`, on `refs` -- the workflows run only on main (by hand) and v* tags, never on a pull
+// The role trusts only `repository` (as its tokens' subject names it), on `refs` -- the workflows run only on main (by hand) and v* tags, never on a pull
 // request -- and may only list the bucket and read its objects. The game's private repository uploads to the bucket
 // (its outils/publier-assets.sh) with the maintainer's own credentials.
 //

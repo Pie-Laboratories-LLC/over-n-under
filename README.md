@@ -18,7 +18,7 @@ The build is public for two reasons:
 # The pieces
 
 * `c-libraries` - a collection of reusable libraries written in c++; these include support for vulkan, user interface, etc..
-* `3rd party libraries` - these include `curl`, `openssh`, `libpng` and so forth.  These are libraries developed by 3rd parties that _Over 'n' Under_ uses.
+* `3rd party libraries` - these include `curl`, `openssl`, `libpng` and so forth.  These are libraries developed by 3rd parties that _Over 'n' Under_ uses.
 * `Over 'n' Under` - the application code itself
 
 # The build

@@ -18,6 +18,7 @@ import json
 import subprocess
 import sys
 import urllib.request
+import uuid
 
 # built by c-libraries, but not in anything the game ships -- checked with nm on the libraries the game links (curl:
 # none of its code; OpenSSL: only libcrypto, inside libcore). Listed in the SBOM, reported apart, not counted
@@ -105,7 +106,10 @@ def main():
         components.append({"type": "library", "name": "lua", "version": version,
                            "purl": f"pkg:generic/lua@{version}",
                            "externalReferences": [{"type": "distribution", "url": f"https://www.lua.org/ftp/lua-{version}.tar.gz"}]})
-    sbom = {"bomFormat": "CycloneDX", "specVersion": "1.5", "version": 1,
+    # its serial number: a UUID named after c-libraries' commit -- the same code, the same SBOM (and attestation tools want
+    # one: actions/attest rejects a CycloneDX document without it)
+    serial = f"urn:uuid:{uuid.uuid5(uuid.NAMESPACE_URL, f'https://github.com/kazaak/c-libraries/commit/{head}')}"
+    sbom = {"bomFormat": "CycloneDX", "specVersion": "1.5", "serialNumber": serial, "version": 1,
             "metadata": {"component": {"type": "application", "name": "Over 'n' Under (third-party code)",
                                        "properties": [{"name": "c-libraries:commit", "value": head}]}},
             "components": components}

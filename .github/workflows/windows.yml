@@ -1,0 +1,288 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Pie Laboratories LLC
+#
+# Over 'n' Under for Windows, built here, in public, from its private sources -- as macos.yml is, with the same rules:
+# by hand or from release.yml only, never on a pull request; each private repo read with its own read-only deploy key;
+# the private build's output off the public log (ci/quiet.sh), a failure's log encrypted to the maintainer's key; only
+# third-party builds cached; the assets read from S3 through GitHub's OIDC.
+#
+# Built on macOS, cross-compiled with MinGW-w64 -- as c-libraries builds for Windows (its Platform.mk: TARGET=windows),
+# and as the maintainer does --, then tested on Windows itself: the tests, with every DLL they need, run on a Windows
+# runner. The game's icon (an .ico, from the macOS game's renders: outils/icone-ico.py) comes with the assets.
+#
+# The game is built at `game` (default: its main), c-libraries at the commit the game pins unless `c_libraries` names
+# another; `version` names the package (release.yml), otherwise the game's commit.
+name: Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      game:
+        description: "The game: a commit, branch or tag"
+        required: false
+        default: main
+      c_libraries:
+        description: "c-libraries: a commit or branch, instead of the game's pin (c-libraries.json) -- e.g. main"
+        required: false
+        default: ""
+  workflow_call:
+    inputs:
+      game:
+        type: string
+        required: false
+        default: main
+      c_libraries:
+        type: string
+        required: false
+        default: ""
+      version:
+        type: string
+        required: false
+        default: ""
+    outputs:
+      artifact:
+        description: "The Windows zip's artifact: the zip and its SHA-256"
+        value: ${{ jobs.build.outputs.artifact }}
+
+# every action is pinned to a commit (its release beside it)
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}-${{ inputs.version }}
+  cancel-in-progress: false
+
+env:
+  VULKAN_VERSION: 1.4.363.0
+  ASSETS_BUCKET: pie-laboratories-over-n-under-assets
+  AWS_REGION: us-east-1
+  # c-libraries' libraries the game links, and those they need
+  CLIB_LIBS: core script threading data-structures maths platform xml draw2d vendor threed glfw vulkan gui
+
+jobs:
+  build:
+    name: Build (cross-compiled)
+    runs-on: macos-26
+    timeout-minutes: 300
+    permissions:
+      contents: read
+      # GitHub's OIDC token, which AWS trades for the assets' read-only role
+      id-token: write
+    env:
+      AWS_ASSETS_ROLE: ${{ secrets.AWS_ASSETS_ROLE }}
+      VERSION: ${{ inputs.version }}
+    outputs:
+      artifact: ${{ steps.paquet.outputs.artifact }}
+      essais: ${{ steps.paquet.outputs.essais }}
+    steps:
+      - name: The assets are needed
+        if: env.AWS_ASSETS_ROLE == ''
+        run: |
+          echo "::error::the Windows package carries the game's assets (and its icon): AWS_ASSETS_ROLE isn't set"
+          exit 1
+
+      - name: This repository (the CI scripts)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The game
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Pie-Laboratories-LLC/over-n-under-private
+          ref: ${{ inputs.game || 'main' }}
+          ssh-key: ${{ secrets.GAME_DEPLOY_KEY }}
+          persist-credentials: false
+          path: over-n-under-private
+
+      # the c-libraries commit the game is built and tested with (its c-libraries.json), unless the run names another
+      - name: c-libraries' commit
+        id: clib
+        env:
+          OVERRIDE: ${{ inputs.c_libraries }}
+        run: |
+          if [ -n "$OVERRIDE" ]; then ref="$OVERRIDE"; else ref=$(jq -r .commit over-n-under-private/c-libraries.json); fi
+          echo "c-libraries: $ref$([ -n "$OVERRIDE" ] && echo " (given to this run)" || echo " (the game's pin)")"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: c-libraries
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: kazaak/c-libraries
+          ref: ${{ steps.clib.outputs.ref }}
+          ssh-key: ${{ secrets.C_LIBRARIES_DEPLOY_KEY }}
+          persist-credentials: false
+          path: c-libraries
+
+      - name: c-libraries' third-party sources (public submodules)
+        id: tiers
+        working-directory: c-libraries
+        run: |
+          git config --global url."https://github.com/harfbuzz/".insteadOf "git@github.com:harfbuzz/"
+          git submodule update --init --jobs 8 --quiet
+          echo "hash=$(git ls-tree HEAD third-party/ | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Build tools (MinGW-w64)
+        run: brew install --quiet cmake autoconf automake libtool pkg-config make mingw-w64 age
+
+      # its headers, glm, slangc for the shaders -- the loader itself comes with a Windows player's graphics driver
+      - name: Vulkan SDK
+        uses: jakoch/install-vulkan-sdk-action@a1ad645e5ad5074820eecac037d488aa236da65c # v1.8.2
+        with:
+          vulkan_version: ${{ env.VULKAN_VERSION }}
+          optional_components: com.lunarg.vulkan.glm
+          install_runtime: true
+          cache: true
+
+      # public code only, restored here and saved as soon as it's built
+      - name: Third-party builds for Windows (cache)
+        id: cache-tiers
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            c-libraries/third-party/windows
+            c-libraries/third-party/host
+          key: third-party-windows-${{ steps.tiers.outputs.hash }}-${{ hashFiles('c-libraries/third-party/Makefile', 'c-libraries/Platform.mk') }}
+
+      - name: c-libraries' third-party libraries, for Windows
+        run: make -C c-libraries TARGET=windows BUILD=release -j"$(sysctl -n hw.ncpu)" third-party
+
+      - name: Third-party builds for Windows (cache, saved)
+        if: steps.cache-tiers.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            c-libraries/third-party/windows
+            c-libraries/third-party/host
+          key: ${{ steps.cache-tiers.outputs.cache-primary-key }}
+
+      # its DLLs, copied beside each other in its bin/ (with GLFW's and MinGW's runtime), and the shaders
+      - name: c-libraries, for Windows
+        run: |
+          bin="$GITHUB_WORKSPACE/c-libraries/build/windows-release/bin"
+          cibles=()
+          for l in $CLIB_LIBS; do cibles+=("$l" "$bin/lib$l.dll"); done
+          cibles+=("$bin/glfw3.dll" "$bin/libgcc_s_seh-1.dll" "$bin/libstdc++-6.dll" "$bin/libwinpthread-1.dll" shaders)
+          ci/quiet.sh "c-libraries" make -C c-libraries TARGET=windows BUILD=release -j"$(sysctl -n hw.ncpu)" "${cibles[@]}"
+
+      - name: AWS (the assets' read-only role)
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ env.AWS_ASSETS_ROLE }}
+          role-session-name: over-n-under-windows-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: The game's assets
+        run: |
+          mkdir -p "$RUNNER_TEMP/assets"
+          aws s3 sync "s3://$ASSETS_BUCKET/assets/" "$RUNNER_TEMP/assets/" --only-show-errors
+          echo "assets: $(find "$RUNNER_TEMP/assets" -type f | wc -l | tr -d ' ') files, $(du -sh "$RUNNER_TEMP/assets" | cut -f1)"
+
+      # cross-compiled (cmake/mingw-w64.cmake), its icon embedded; the tests read their data from "donnees", beside them
+      - name: The game, for Windows
+        run: |
+          ci/quiet.sh "game: configure" cmake -S over-n-under-private -B over-n-under-private/build/windows-release \
+            --toolchain cmake/mingw-w64.cmake -DCMAKE_BUILD_TYPE=Release \
+            -DC_LIBRARIES_DIR="$GITHUB_WORKSPACE/c-libraries" -DONU_CLIBS_STRICT=ON \
+            -DONU_ICONE_ICO="$RUNNER_TEMP/assets/icone/over-n-under.ico" -DONU_DONNEES_TESTS=donnees
+          ci/quiet.sh "game: build" cmake --build over-n-under-private/build/windows-release -j"$(sysctl -n hw.ncpu)"
+
+      # the game as a player gets it, zipped; the same with the tests, for the Windows runner. Debug symbols, encrypted
+      - name: Package
+        id: paquet
+        run: |
+          version=${VERSION:-$(git -C over-n-under-private rev-parse --short=10 HEAD)}
+          ci/quiet.sh "package" over-n-under-private/outils/empaqueter-windows.sh --build build/windows-release \
+            --assets "$RUNNER_TEMP/assets" --sortie "$RUNNER_TEMP/paquet" --version "$version"
+          ci/quiet.sh "package (tests)" over-n-under-private/outils/empaqueter-windows.sh --build build/windows-release \
+            --assets "$RUNNER_TEMP/assets" --sortie "$RUNNER_TEMP/essais" --version "$version" --essais
+          cd "$RUNNER_TEMP/paquet"
+          zip="over-n-under-$version-windows.zip"
+          zip -qr "$zip" "Over 'n' Under"
+          tar -czf - symboles | age -R "$GITHUB_WORKSPACE/ci/logs.age.pub" > "symbols-$version-windows.tar.gz.age"
+          shasum -a 256 "$zip" | tee "$zip.sha256"
+          {
+            echo "version=$version"
+            echo "artifact=over-n-under-$version-windows"
+            echo "essais=windows-tests-$version"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: The zip
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.paquet.outputs.artifact }}
+          path: |
+            ${{ runner.temp }}/paquet/over-n-under-*-windows.zip
+            ${{ runner.temp }}/paquet/over-n-under-*-windows.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: The tests, for the Windows runner
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.paquet.outputs.essais }}
+          path: ${{ runner.temp }}/essais/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Debug symbols (encrypted)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: symbols-encrypted-windows-${{ steps.paquet.outputs.version }}
+          path: ${{ runner.temp }}/paquet/symbols-*-windows.tar.gz.age
+          retention-days: 90
+
+      - name: Failed logs (encrypted)
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-encrypted-windows-build
+          path: ${{ runner.temp }}/logs/*.age
+          if-no-files-found: ignore
+          retention-days: 7
+
+  tests:
+    name: Tests (on Windows)
+    needs: build
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: This repository (the CI scripts)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The tests, built
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.essais }}
+          path: ${{ runner.temp }}/essais
+
+      # age, to encrypt a failure's log: its official release, checked against its digest
+      - name: age
+        run: |
+          curl -fsSL -o "$RUNNER_TEMP/age.zip" https://github.com/FiloSottile/age/releases/download/v1.4.0/age-v1.4.0-windows-amd64.zip
+          echo "127128b0b996b289f83515cf623665c720260cbfbb3546fbf5954e5f50b7b45f  $RUNNER_TEMP/age.zip" | sha256sum -c -
+          unzip -q "$RUNNER_TEMP/age.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/age" >> "$GITHUB_PATH"
+
+      # from the package's folder: "donnees" is there, as the tests were built to find it; the assets too
+      - name: Tests
+        env:
+          SHOW: "^(All tests passed|test cases:|assertions:)"
+        run: |
+          dossier="$RUNNER_TEMP/essais/Over 'n' Under"
+          cd "$dossier"
+          ONU_ASSETS="$dossier/assets" "$GITHUB_WORKSPACE/ci/quiet.sh" "tests (Windows)" ./bin/over-n-under-tests.exe
+
+      - name: Failed logs (encrypted)
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-encrypted-windows-tests
+          path: ${{ runner.temp }}/logs/*.age
+          if-no-files-found: ignore
+          retention-days: 7

@@ -8,8 +8,9 @@
 # the tag pins (its c-libraries.json), so a version always builds the same game. Every test runs, as in the macOS
 # workflow (it is that workflow), then the release is published here, under the same name:
 #
-#   - over-n-under-<version>-macos.zip, the .app, and its SHA-256;
-#   - its build attestation -- signed by GitHub, it says this file was built by this workflow, at this repository's
+#   - over-n-under-<version>-macos.zip, the .app, and over-n-under-<version>-windows.zip, the game for Windows (built
+#     by windows.yml, its tests run on Windows) -- each with its SHA-256;
+#   - their build attestations -- signed by GitHub, it says this file was built by this workflow, at this repository's
 #     commit (gh attestation verify, below) -- and an attestation tying the SBOM to it;
 #   - the SBOM (CycloneDX) and the known vulnerabilities of what the game ships.
 #
@@ -71,6 +72,18 @@ jobs:
       contents: read
       id-token: write
 
+  windows:
+    name: Windows
+    needs: check
+    uses: ./.github/workflows/windows.yml
+    with:
+      game: ${{ inputs.version }}
+      version: ${{ inputs.version }}
+    secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
+
   third-party:
     name: Third-party code
     needs: check
@@ -81,7 +94,7 @@ jobs:
 
   publish:
     name: Publish
-    needs: [ macos, third-party ]
+    needs: [ macos, windows, third-party ]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -101,6 +114,12 @@ jobs:
           name: ${{ needs.macos.outputs.artifact }}
           path: release
 
+      - name: The Windows zip
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.windows.outputs.artifact }}
+          path: release
+
       - name: The SBOM and the known vulnerabilities
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -110,8 +129,7 @@ jobs:
       - name: Checked
         working-directory: release
         run: |
-          zip="over-n-under-$VERSION-macos.zip"
-          shasum -a 256 -c "$zip.sha256"
+          for zip in "over-n-under-$VERSION-macos.zip" "over-n-under-$VERSION-windows.zip"; do shasum -a 256 -c "$zip.sha256"; done
           mv third-party.cdx.json "over-n-under-$VERSION-sbom.cdx.json"
           mv known-vulnerabilities.md "over-n-under-$VERSION-known-vulnerabilities.md"
           ls -l
@@ -119,12 +137,16 @@ jobs:
       - name: Build attestation
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: release/over-n-under-${{ inputs.version }}-macos.zip
+          subject-path: |
+            release/over-n-under-${{ inputs.version }}-macos.zip
+            release/over-n-under-${{ inputs.version }}-windows.zip
 
       - name: SBOM attestation
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: release/over-n-under-${{ inputs.version }}-macos.zip
+          subject-path: |
+            release/over-n-under-${{ inputs.version }}-macos.zip
+            release/over-n-under-${{ inputs.version }}-windows.zip
           sbom-path: release/over-n-under-${{ inputs.version }}-sbom.cdx.json
 
       - name: Release notes
@@ -141,10 +163,17 @@ jobs:
             echo "2. The first time, macOS won't open it (it isn't notarised by Apple yet): open **System Settings →"
             echo "   Privacy & Security**, scroll down to *\"Over 'n' Under\" was blocked*, and choose **Open Anyway**."
             echo
+            echo "## Install (Windows 10 or 11, 64-bit, a graphics card with Vulkan)"
+            echo
+            echo "1. Download \`over-n-under-$VERSION-windows.zip\` and extract it (right-click → **Extract All**)."
+            echo "2. Run **bin\\over-n-under.exe**. The first time, Windows SmartScreen may warn about an unrecognised app"
+            echo "   (it isn't signed yet): choose **More info**, then **Run anyway**."
+            echo
             echo "## Check what you downloaded"
             echo
-            echo "Its SHA-256 is in \`$zip.sha256\`: \`shasum -a 256 -c $zip.sha256\`. To check it was built by this"
-            echo "repository's release workflow, not on someone's machine, with GitHub's CLI:"
+            echo "Each zip's SHA-256 is beside it (\`.sha256\`): \`shasum -a 256 -c $zip.sha256\` -- on Windows,"
+            echo "\`Get-FileHash over-n-under-$VERSION-windows.zip\`. To check one was built by this repository's release"
+            echo "workflow, not on someone's machine, with GitHub's CLI:"
             echo
             echo '```'
             echo "gh attestation verify $zip -R $GH_REPO"
@@ -176,5 +205,6 @@ jobs:
           gh release create "$VERSION" --target "$GITHUB_SHA" --title "Over 'n' Under $VERSION" \
             --notes-file notes.md "${flags[@]}" \
             "release/over-n-under-$VERSION-macos.zip" "release/over-n-under-$VERSION-macos.zip.sha256" \
+            "release/over-n-under-$VERSION-windows.zip" "release/over-n-under-$VERSION-windows.zip.sha256" \
             "release/over-n-under-$VERSION-sbom.cdx.json" "release/over-n-under-$VERSION-known-vulnerabilities.md"
           gh release view "$VERSION" --json url --jq .url | tee -a "$GITHUB_STEP_SUMMARY"

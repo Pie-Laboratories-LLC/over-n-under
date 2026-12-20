@@ -181,6 +181,9 @@ jobs:
 
       # cross-compiled (cmake/linux-clang.cmake); the tests read their data from "donnees", beside them
       - name: The game, for Linux
+        env:
+          # (the toolchain finds the sysroot through it -- cmake's compiler tests too)
+          C_LIBRARIES_DIR: ${{ github.workspace }}/c-libraries
         run: |
           ci/quiet.sh "game: configure" cmake -S over-n-under-private -B over-n-under-private/build/linux-release \
             --toolchain cmake/linux-clang.cmake -DCMAKE_BUILD_TYPE=Release \

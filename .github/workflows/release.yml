@@ -8,8 +8,8 @@
 # the tag pins (its c-libraries.json), so a version always builds the same game. Every test runs, as in the macOS
 # workflow (it is that workflow), then the release is published here, under the same name:
 #
-#   - over-n-under-<version>-macos.zip, the .app, and over-n-under-<version>-windows.zip, the game for Windows (built
-#     by windows.yml, its tests run on Windows) -- each with its SHA-256;
+#   - over-n-under-<version>-macos.zip, the .app; over-n-under-<version>-windows.zip and -linux.tar.gz, the game for
+#     Windows and Linux (windows.yml, linux.yml: each tested on its system) -- each with its SHA-256;
 #   - their build attestations -- signed by GitHub, it says this file was built by this workflow, at this repository's
 #     commit (gh attestation verify, below) -- and an attestation tying the SBOM to it;
 #   - the SBOM (CycloneDX) and the known vulnerabilities of what the game ships.
@@ -84,6 +84,18 @@ jobs:
       contents: read
       id-token: write
 
+  linux:
+    name: Linux
+    needs: check
+    uses: ./.github/workflows/linux.yml
+    with:
+      game: ${{ inputs.version }}
+      version: ${{ inputs.version }}
+    secrets: inherit
+    permissions:
+      contents: read
+      id-token: write
+
   third-party:
     name: Third-party code
     needs: check
@@ -94,7 +106,7 @@ jobs:
 
   publish:
     name: Publish
-    needs: [ macos, windows, third-party ]
+    needs: [ macos, windows, linux, third-party ]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -120,6 +132,12 @@ jobs:
           name: ${{ needs.windows.outputs.artifact }}
           path: release
 
+      - name: The Linux tar.gz
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.linux.outputs.artifact }}
+          path: release
+
       - name: The SBOM and the known vulnerabilities
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -129,7 +147,9 @@ jobs:
       - name: Checked
         working-directory: release
         run: |
-          for zip in "over-n-under-$VERSION-macos.zip" "over-n-under-$VERSION-windows.zip"; do shasum -a 256 -c "$zip.sha256"; done
+          for f in "over-n-under-$VERSION-macos.zip" "over-n-under-$VERSION-windows.zip" "over-n-under-$VERSION-linux.tar.gz"; do
+            shasum -a 256 -c "$f.sha256"
+          done
           mv third-party.cdx.json "over-n-under-$VERSION-sbom.cdx.json"
           mv known-vulnerabilities.md "over-n-under-$VERSION-known-vulnerabilities.md"
           ls -l
@@ -140,6 +160,7 @@ jobs:
           subject-path: |
             release/over-n-under-${{ inputs.version }}-macos.zip
             release/over-n-under-${{ inputs.version }}-windows.zip
+            release/over-n-under-${{ inputs.version }}-linux.tar.gz
 
       - name: SBOM attestation
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
@@ -147,6 +168,7 @@ jobs:
           subject-path: |
             release/over-n-under-${{ inputs.version }}-macos.zip
             release/over-n-under-${{ inputs.version }}-windows.zip
+            release/over-n-under-${{ inputs.version }}-linux.tar.gz
           sbom-path: release/over-n-under-${{ inputs.version }}-sbom.cdx.json
 
       - name: Release notes
@@ -168,6 +190,11 @@ jobs:
             echo "1. Download \`over-n-under-$VERSION-windows.zip\` and extract it (right-click → **Extract All**)."
             echo "2. Run **bin\\over-n-under.exe**. The first time, Windows SmartScreen may warn about an unrecognised app"
             echo "   (it isn't signed yet): choose **More info**, then **Run anyway**."
+            echo
+            echo "## Install (Linux, x86_64: Debian 13, Ubuntu 25.04 or later -- glibc 2.41 --, with Vulkan)"
+            echo
+            echo "Extract \`over-n-under-$VERSION-linux.tar.gz\` and run \`over-n-under/bin/over-n-under\`. It needs Vulkan's"
+            echo "loader and a driver (\`libvulkan1\`, and Mesa's \`mesa-vulkan-drivers\` or your GPU's)."
             echo
             echo "## Check what you downloaded"
             echo
@@ -206,5 +233,6 @@ jobs:
             --notes-file notes.md "${flags[@]}" \
             "release/over-n-under-$VERSION-macos.zip" "release/over-n-under-$VERSION-macos.zip.sha256" \
             "release/over-n-under-$VERSION-windows.zip" "release/over-n-under-$VERSION-windows.zip.sha256" \
+            "release/over-n-under-$VERSION-linux.tar.gz" "release/over-n-under-$VERSION-linux.tar.gz.sha256" \
             "release/over-n-under-$VERSION-sbom.cdx.json" "release/over-n-under-$VERSION-known-vulnerabilities.md"
           gh release view "$VERSION" --json url --jq .url | tee -a "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,290 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2026 Pie Laboratories LLC
+#
+# Over 'n' Under for Linux (x86_64), built here, in public, from its private sources -- as macos.yml and windows.yml
+# are, with the same rules: by hand or from release.yml only, never on a pull request; each private repo read with its
+# own read-only deploy key; the private build's output off the public log (ci/quiet.sh), a failure's log encrypted to
+# the maintainer's key; only third-party builds cached; the assets read from S3 through GitHub's OIDC.
+#
+# Built on macOS, cross-compiled with LLVM against a Debian (trixie) sysroot -- as c-libraries builds for Linux (its
+# Platform.mk: TARGET=linux; its third-party Makefile fetches the sysroot) --, then tested on Linux itself, in a Debian
+# trixie container: the system libraries the game was linked against. Packaged as a .tar.gz (it keeps the executable
+# bits).
+#
+# The game is built at `game` (default: its main), c-libraries at the commit the game pins unless `c_libraries` names
+# another; `version` names the package (release.yml), otherwise the game's commit.
+name: Linux
+
+on:
+  workflow_dispatch:
+    inputs:
+      game:
+        description: "The game: a commit, branch or tag"
+        required: false
+        default: main
+      c_libraries:
+        description: "c-libraries: a commit or branch, instead of the game's pin (c-libraries.json) -- e.g. main"
+        required: false
+        default: ""
+  workflow_call:
+    inputs:
+      game:
+        type: string
+        required: false
+        default: main
+      c_libraries:
+        type: string
+        required: false
+        default: ""
+      version:
+        type: string
+        required: false
+        default: ""
+    outputs:
+      artifact:
+        description: "The Linux tar.gz's artifact: the archive and its SHA-256"
+        value: ${{ jobs.build.outputs.artifact }}
+
+# every action is pinned to a commit (its release beside it)
+permissions:
+  contents: read
+
+concurrency:
+  group: linux-${{ github.ref }}-${{ inputs.version }}
+  cancel-in-progress: false
+
+env:
+  VULKAN_VERSION: 1.4.363.0
+  ASSETS_BUCKET: pie-laboratories-over-n-under-assets
+  AWS_REGION: us-east-1
+  # c-libraries' libraries the game links, and those they need
+  CLIB_LIBS: core script threading data-structures maths platform xml draw2d vendor threed glfw vulkan gui
+
+jobs:
+  build:
+    name: Build (cross-compiled)
+    runs-on: macos-26
+    timeout-minutes: 300
+    permissions:
+      contents: read
+      # GitHub's OIDC token, which AWS trades for the assets' read-only role
+      id-token: write
+    env:
+      AWS_ASSETS_ROLE: ${{ secrets.AWS_ASSETS_ROLE }}
+      VERSION: ${{ inputs.version }}
+    outputs:
+      artifact: ${{ steps.paquet.outputs.artifact }}
+      essais: ${{ steps.paquet.outputs.essais }}
+    steps:
+      - name: The assets are needed
+        if: env.AWS_ASSETS_ROLE == ''
+        run: |
+          echo "::error::the Linux package carries the game's assets: AWS_ASSETS_ROLE isn't set"
+          exit 1
+
+      - name: This repository (the CI scripts)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The game
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Pie-Laboratories-LLC/over-n-under-private
+          ref: ${{ inputs.game || 'main' }}
+          ssh-key: ${{ secrets.GAME_DEPLOY_KEY }}
+          persist-credentials: false
+          path: over-n-under-private
+
+      # the c-libraries commit the game is built and tested with (its c-libraries.json), unless the run names another
+      - name: c-libraries' commit
+        id: clib
+        env:
+          OVERRIDE: ${{ inputs.c_libraries }}
+        run: |
+          if [ -n "$OVERRIDE" ]; then ref="$OVERRIDE"; else ref=$(jq -r .commit over-n-under-private/c-libraries.json); fi
+          echo "c-libraries: $ref$([ -n "$OVERRIDE" ] && echo " (given to this run)" || echo " (the game's pin)")"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
+      - name: c-libraries
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: kazaak/c-libraries
+          ref: ${{ steps.clib.outputs.ref }}
+          ssh-key: ${{ secrets.C_LIBRARIES_DEPLOY_KEY }}
+          persist-credentials: false
+          path: c-libraries
+
+      - name: c-libraries' third-party sources (public submodules)
+        id: tiers
+        working-directory: c-libraries
+        run: |
+          git config --global url."https://github.com/harfbuzz/".insteadOf "git@github.com:harfbuzz/"
+          git submodule update --init --jobs 8 --quiet
+          echo "hash=$(git ls-tree HEAD third-party/ | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
+
+      - name: Build tools (LLVM, lld)
+        run: brew install --quiet cmake autoconf automake libtool pkg-config make llvm lld age
+
+      # slangc for the shaders, glm -- the loader and the headers the game links against are the sysroot's
+      - name: Vulkan SDK
+        uses: jakoch/install-vulkan-sdk-action@a1ad645e5ad5074820eecac037d488aa236da65c # v1.8.2
+        with:
+          vulkan_version: ${{ env.VULKAN_VERSION }}
+          optional_components: com.lunarg.vulkan.glm
+          install_runtime: true
+          cache: true
+
+      # public code only, restored here and saved as soon as it's built
+      - name: Third-party builds for Linux, and the Debian sysroot (cache)
+        id: cache-tiers
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            c-libraries/third-party/linux
+            c-libraries/third-party/host
+            c-libraries/third-party/sysroots
+          key: third-party-linux-${{ steps.tiers.outputs.hash }}-${{ hashFiles('c-libraries/third-party/Makefile', 'c-libraries/Platform.mk') }}
+
+      - name: c-libraries' third-party libraries, for Linux
+        run: make -C c-libraries TARGET=linux BUILD=release -j"$(sysctl -n hw.ncpu)" third-party
+
+      - name: Third-party builds for Linux, and the sysroot (cache, saved)
+        if: steps.cache-tiers.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            c-libraries/third-party/linux
+            c-libraries/third-party/host
+            c-libraries/third-party/sysroots
+          key: ${{ steps.cache-tiers.outputs.cache-primary-key }}
+
+      # its libraries, GLFW's beside them, and the shaders
+      - name: c-libraries, for Linux
+        run: |
+          read -ra libs <<< "$CLIB_LIBS"
+          ci/quiet.sh "c-libraries" make -C c-libraries TARGET=linux BUILD=release -j"$(sysctl -n hw.ncpu)" "${libs[@]}" shaders \
+            "$GITHUB_WORKSPACE/c-libraries/build/linux-release/lib/libglfw.so.3"
+
+      - name: AWS (the assets' read-only role)
+        uses: aws-actions/configure-aws-credentials@789683517d297d8e6dae7a179e3ab5483a61a739 # v6.3.3
+        with:
+          role-to-assume: ${{ env.AWS_ASSETS_ROLE }}
+          role-session-name: over-n-under-linux-${{ github.run_id }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: The game's assets
+        run: |
+          mkdir -p "$RUNNER_TEMP/assets"
+          aws s3 sync "s3://$ASSETS_BUCKET/assets/" "$RUNNER_TEMP/assets/" --only-show-errors
+          echo "assets: $(find "$RUNNER_TEMP/assets" -type f | wc -l | tr -d ' ') files, $(du -sh "$RUNNER_TEMP/assets" | cut -f1)"
+
+      # cross-compiled (cmake/linux-clang.cmake); the tests read their data from "donnees", beside them
+      - name: The game, for Linux
+        run: |
+          ci/quiet.sh "game: configure" cmake -S over-n-under-private -B over-n-under-private/build/linux-release \
+            --toolchain cmake/linux-clang.cmake -DCMAKE_BUILD_TYPE=Release \
+            -DC_LIBRARIES_DIR="$GITHUB_WORKSPACE/c-libraries" -DONU_CLIBS_STRICT=ON -DONU_DONNEES_TESTS=donnees
+          ci/quiet.sh "game: build" cmake --build over-n-under-private/build/linux-release -j"$(sysctl -n hw.ncpu)"
+
+      # the game as a player gets it, zipped; the same with the tests, for the Windows runner. Debug symbols, encrypted
+      - name: Package
+        id: paquet
+        run: |
+          version=${VERSION:-$(git -C over-n-under-private rev-parse --short=10 HEAD)}
+          ci/quiet.sh "package" over-n-under-private/outils/empaqueter-linux.sh --build build/linux-release \
+            --assets "$RUNNER_TEMP/assets" --sortie "$RUNNER_TEMP/paquet" --version "$version"
+          ci/quiet.sh "package (tests)" over-n-under-private/outils/empaqueter-linux.sh --build build/linux-release \
+            --assets "$RUNNER_TEMP/assets" --sortie "$RUNNER_TEMP/essais" --version "$version" --essais
+          cd "$RUNNER_TEMP/paquet"
+          archive="over-n-under-$version-linux.tar.gz"
+          # (GNU tar's format, UTF-8 names as they are; no macOS extended attributes)
+          COPYFILE_DISABLE=1 tar --format=ustar -czf "$archive" over-n-under
+          tar -czf - symboles | age -R "$GITHUB_WORKSPACE/ci/logs.age.pub" > "symbols-$version-linux.tar.gz.age"
+          shasum -a 256 "$archive" | tee "$archive.sha256"
+          {
+            echo "version=$version"
+            echo "artifact=over-n-under-$version-linux"
+            echo "essais=linux-tests-$version"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: The tar.gz
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.paquet.outputs.artifact }}
+          path: |
+            ${{ runner.temp }}/paquet/over-n-under-*-linux.tar.gz
+            ${{ runner.temp }}/paquet/over-n-under-*-linux.tar.gz.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: The tests, for the Linux runner
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ steps.paquet.outputs.essais }}
+          path: ${{ runner.temp }}/essais/
+          if-no-files-found: error
+          retention-days: 1
+
+      - name: Debug symbols (encrypted)
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: symbols-encrypted-linux-${{ steps.paquet.outputs.version }}
+          path: ${{ runner.temp }}/paquet/symbols-*-linux.tar.gz.age
+          retention-days: 90
+
+      - name: Failed logs (encrypted)
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-encrypted-linux-build
+          path: ${{ runner.temp }}/logs/*.age
+          if-no-files-found: ignore
+          retention-days: 7
+
+  tests:
+    name: Tests (on Linux)
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    # the system the game was linked against: Debian trixie (the sysroot)
+    container: debian:trixie
+    steps:
+      # the system libraries the game and its tests need (Vulkan's loader, X11's for GLFW), git for checkout, age
+      - name: System packages
+        run: |
+          apt-get update -qq
+          apt-get install -y -qq --no-install-recommends ca-certificates git libvulkan1 libx11-6 libxrandr2 libxinerama1 \
+            libxcursor1 libxi6 libwayland-client0 libxkbcommon0 age > /dev/null
+
+      - name: This repository (the CI scripts)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The tests, built
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ${{ needs.build.outputs.essais }}
+          path: ${{ runner.temp }}/essais
+
+      # from the package's folder: "donnees" is there, as the tests were built to find it; the assets too. (Artifacts
+      # lose the executable bit: given back.)
+      - name: Tests
+        shell: bash
+        env:
+          SHOW: "^(All tests passed|test cases:|assertions:)"
+        run: |
+          dossier="$RUNNER_TEMP/essais/over-n-under"
+          chmod +x "$dossier"/bin/*
+          cd "$dossier"
+          ONU_ASSETS="$dossier/assets" "$GITHUB_WORKSPACE/ci/quiet.sh" "tests (Linux)" ./bin/over-n-under-tests
+
+      - name: Failed logs (encrypted)
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: logs-encrypted-linux-tests
+          path: ${{ runner.temp }}/logs/*.age
+          if-no-files-found: ignore
+          retention-days: 7

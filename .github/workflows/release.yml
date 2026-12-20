@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2026 Pie Laboratories LLC
 #
-# A release of Over 'n' Under: "Run workflow", with its version -- v1.0.0, v1.0.0-beta1.
+# A release of Over 'n' Under: "Run workflow", with its version -- v1.0.0, v1.0.0-beta1: an annotated tag of the game's
+# repository (git tag -a), so git describe always gives the latest version.
 #
 # The version is a tag of the game's private repository: the game is built at that tag, and c-libraries at the commit
 # the tag pins (its c-libraries.json), so a version always builds the same game. Every test runs, as in the macOS

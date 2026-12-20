@@ -130,6 +130,11 @@ jobs:
       - name: Commits built
         id: commits
         run: |
+          # a release is built from an annotated tag of the game (git tag -a): git describe counts only those
+          if [ -n "$VERSION" ] && [ "$(git -C over-n-under-private cat-file -t "refs/tags/$VERSION" 2>/dev/null)" != tag ]; then
+            echo "::error::$VERSION isn't an annotated tag of the game: git tag -a $VERSION -m '...' <commit>"
+            exit 1
+          fi
           echo "game=$(git -C over-n-under-private rev-parse HEAD)" | tee -a "$GITHUB_OUTPUT"
           echo "c_libraries=$(git -C c-libraries rev-parse HEAD)" | tee -a "$GITHUB_OUTPUT"
 

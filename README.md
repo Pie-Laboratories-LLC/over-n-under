@@ -1,5 +1,7 @@
 ![Over 'n' Under](./docs/OverNUnder%20Title.png)
 
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Pie-Laboratories-LLC/over-n-under/badge)](https://scorecard.dev/viewer/?uri=github.com/Pie-Laboratories-LLC/over-n-under)
+
 # Introduction
 
 This is the public repository for _Over 'n' Under_.  It isn't the game's source code, which is private, but the code

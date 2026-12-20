@@ -3,7 +3,8 @@
 #
 # The game's third-party code (an SBOM, from c-libraries' pinned submodules) and its known vulnerabilities (OSV, by
 # pinned commit). Weekly -- vulnerabilities are published after a release, against code that hasn't changed -- and
-# with each release tag, by hand, or from another workflow (workflow_call). Only the submodules' commits are read,
+# with each release tag, by hand, or from another workflow (workflow_call). c-libraries at the commit the game pins
+# (its c-libraries.json): the report describes what's built. Only the submodules' commits are read,
 # never c-libraries' own code; the report is on the run's summary page and kept as an artifact.
 name: Known vulnerabilities
 
@@ -13,7 +14,17 @@ on:
   push:
     tags: [ "v*" ]
   workflow_dispatch:
+    inputs:
+      c_libraries:
+        description: "c-libraries: a commit or branch, instead of the game's pin (c-libraries.json) -- e.g. main"
+        required: false
+        default: ""
   workflow_call:
+    inputs:
+      c_libraries:
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -29,13 +40,34 @@ jobs:
         with:
           persist-credentials: false
 
+      # only its c-libraries.json: which c-libraries commit the game builds
+      - name: The game's pin of c-libraries
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Pie-Laboratories-LLC/over-n-under-private
+          ref: main
+          ssh-key: ${{ secrets.GAME_DEPLOY_KEY }}
+          persist-credentials: false
+          path: over-n-under-private
+          sparse-checkout: c-libraries.json
+          sparse-checkout-cone-mode: false
+
+      # the c-libraries commit the game is built and tested with (its c-libraries.json), unless the run names another
+      - name: c-libraries' commit
+        id: clib
+        env:
+          OVERRIDE: ${{ inputs.c_libraries }}
+        run: |
+          if [ -n "$OVERRIDE" ]; then ref="$OVERRIDE"; else ref=$(jq -r .commit over-n-under-private/c-libraries.json); fi
+          echo "c-libraries: $ref$([ -n "$OVERRIDE" ] && echo " (given to this run)" || echo " (the game's pin)")"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
       # only the submodules' pinned commits are read (git ls-tree) -- none of c-libraries' own code
       - name: c-libraries
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: kazaak/c-libraries
-          # (its default branch is develop, an older one: the engine is main)
-          ref: main
+          ref: ${{ steps.clib.outputs.ref }}
           ssh-key: ${{ secrets.C_LIBRARIES_DEPLOY_KEY }}
           persist-credentials: false
           path: c-libraries

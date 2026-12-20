@@ -19,6 +19,11 @@ name: macOS
 
 on:
   workflow_dispatch:
+    inputs:
+      c_libraries:
+        description: "c-libraries: a commit or branch, instead of the game's pin (c-libraries.json) -- e.g. main"
+        required: false
+        default: ""
   push:
     tags: [ "v*" ]
 
@@ -55,12 +60,30 @@ jobs:
         with:
           persist-credentials: false
 
+      - name: The game
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: Pie-Laboratories-LLC/over-n-under-private
+          ref: main
+          ssh-key: ${{ secrets.GAME_DEPLOY_KEY }}
+          persist-credentials: false
+          path: over-n-under-private
+
+      # the c-libraries commit the game is built and tested with (its c-libraries.json), unless the run names another
+      - name: c-libraries' commit
+        id: clib
+        env:
+          OVERRIDE: ${{ inputs.c_libraries }}
+        run: |
+          if [ -n "$OVERRIDE" ]; then ref="$OVERRIDE"; else ref=$(jq -r .commit over-n-under-private/c-libraries.json); fi
+          echo "c-libraries: $ref$([ -n "$OVERRIDE" ] && echo " (given to this run)" || echo " (the game's pin)")"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
       - name: c-libraries
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: kazaak/c-libraries
-          # (its default branch is develop, an older one: the engine is main)
-          ref: main
+          ref: ${{ steps.clib.outputs.ref }}
           ssh-key: ${{ secrets.C_LIBRARIES_DEPLOY_KEY }}
           persist-credentials: false
           path: c-libraries
@@ -74,15 +97,6 @@ jobs:
           git config --global url."https://github.com/harfbuzz/".insteadOf "git@github.com:harfbuzz/"
           git submodule update --init --jobs 8 --quiet
           echo "hash=$(git ls-tree HEAD third-party/ | shasum -a 256 | cut -c1-16)" >> "$GITHUB_OUTPUT"
-
-      - name: The game
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: Pie-Laboratories-LLC/over-n-under-private
-          ref: main
-          ssh-key: ${{ secrets.GAME_DEPLOY_KEY }}
-          persist-credentials: false
-          path: over-n-under-private
 
       - name: Build tools
         run: brew install --quiet cmake autoconf automake libtool pkg-config age
